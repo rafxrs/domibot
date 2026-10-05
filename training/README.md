@@ -643,21 +643,6 @@ not surprising for information that matters most in engine decks, which
 it never builds. They stay in, on by default, for the work on getting the
 unused cards back into play.
 
-**Playing against / evaluating it**:
-
-```python
-import torch
-from training.agents import DomibotAgent, BigMoneyAgent
-from training.evaluate import play_match
-from training.network import DomibotNet, get_device
-
-device = get_device()
-network = DomibotNet.load("checkpoints/domibot2/domibot2.2.pt", map_location=device).to(device)
-domibot = DomibotAgent(network, num_simulations=200, device=device)
-
-print(play_match(domibot, BigMoneyAgent(), n_games=50))
-```
-
 **Testing against real people** — `examples/domibot_relay.py` is a move
 advisor for a real game you play yourself (e.g. on dominion.games); no
 clicks are automated. `relay.py` reconstructs a `Game` from exactly what's
