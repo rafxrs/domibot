@@ -64,7 +64,7 @@ def test_recommend_auto_skips_action_phase_with_no_playable_cards(capsys):
     from domibot import Game
     from examples.domibot_relay import recommend
     from training.network import DomibotNet
-    from training.relay import TableState
+    from training.relay import TableState, reconstruct_game
 
     kingdom = ["Bandit", "Festival", "Library", "Artisan", "Vassal",
                "Bureaucrat", "Moneylender", "Remodel", "Cellar", "Harbinger"]
@@ -79,20 +79,48 @@ def test_recommend_auto_skips_action_phase_with_no_playable_cards(capsys):
     )
     net = DomibotNet()
     net.eval()
-    recommend(state, net, simulations=10, device=torch.device("cpu"))
+    recommend(reconstruct_game(state), net, simulations=10, device=torch.device("cpu"))
 
     out = capsys.readouterr().out
     assert "auto-ending your action phase" in out
     assert "recommended: END_ACTIONS" not in out
 
 
+def test_a_choice_of_nothing_also_recommends_the_next_move(capsys, monkeypatch):
+    # dominion.games logs no line for Chapel trashing nothing, so the move after it is shown too.
+    import torch
+
+    import examples.domibot_relay as cli
+    from domibot import Action, Game
+    from domibot.models import DONE
+    from training.network import DomibotNet
+    from training.relay import TableState, reconstruct_game
+
+    kingdom = ["Chapel", "Festival", "Library", "Artisan", "Vassal", "Bureaucrat", "Moneylender", "Remodel",
+               "Cellar", "Harbinger"]
+    supply = {**Game(kingdom, num_players=2, seed=0).supply, "Chapel": 9}
+    state = TableState(kingdom=kingdom, supply=supply, trash=[], my_discard=[],
+                       my_hand=["Chapel", "Copper", "Copper", "Copper", "Estate"],
+                       my_total=["Copper"] * 7 + ["Estate"] * 3 + ["Chapel"])
+    boundary, net = reconstruct_game(state, seed=0), DomibotNet().eval()
+    for pick, moves_shown in ((DONE, 2), (Action("TRASH", "Estate"), 1)):
+        monkeypatch.setattr(cli, "select_action", lambda root, temperature, pick=pick:
+                            pick if pick in root.legal_actions else root.legal_actions[-1])
+        cli.recommend_choice(boundary, [Action("PLAY", "Chapel")], net, simulations=4, device=torch.device("cpu"))
+        assert capsys.readouterr().out.count("==> recommended:") == moves_shown
+
+
+def test_a_log_gaining_a_card_outside_the_kingdom_asks_for_the_kingdom_again(monkeypatch):
+    import test_log_parser as T
+    from examples.domibot_relay import try_parse_log
+
+    monkeypatch.setattr("builtins.input", lambda _prompt: " ".join(T.KINGDOM))
+    parsed, kingdom = try_parse_log(T.REAL_LOG, ["Market"] + T.KINGDOM[1:], "domibot_v1.4")
+    assert kingdom == T.KINGDOM and parsed.my_hand is not None
+
+
 def test_prompt_multiline_ignores_spurious_leading_blank_line(monkeypatch):
-    # Pasting a large block into a Windows console commonly delivers a
-    # spurious empty first line before the real content (no bracketed-
-    # paste support) -- without skipping it, the old "blank line ends the
-    # paste" logic terminated immediately with nothing captured, and every
-    # subsequent already-buffered log line got fed one-at-a-time into
-    # whatever prompt came next instead.
+    # A Windows console paste can start with a spurious blank line.
     fed = iter(["", "Turn 1 - domibot_v1.4", "d plays 3 Coppers. (+$3)", ""])
     monkeypatch.setattr("builtins.input", lambda: next(fed))
     result = prompt_multiline("Paste something")
@@ -104,3 +132,17 @@ def test_prompt_multiline_still_ends_on_first_real_blank_line(monkeypatch):
     monkeypatch.setattr("builtins.input", lambda: next(fed))
     result = prompt_multiline("Paste something")
     assert result == "line one\nline two"
+
+
+def test_recommend_decides_a_penultimate_province_by_playouts(capsys, monkeypatch):
+    import torch
+
+    import examples.domibot_relay as cli
+    import training.agents as agents
+    from test_search_agent import _buy_phase
+    from training.network import DomibotNet
+
+    monkeypatch.setattr(agents, "PLAYOUT_MOVES", 20)
+    monkeypatch.setattr(cli, "PROVINCE_PLAYOUTS", 2)
+    cli.recommend(_buy_phase(2, opp_extra=["Estate"]), DomibotNet().eval(), simulations=4, device=torch.device("cpu"))
+    assert "playouts" in capsys.readouterr().out
